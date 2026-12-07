@@ -341,6 +341,7 @@
   .capacity-row .cap-remaining{text-align:right; font-size:11px; font-weight:600; color:var(--brand-green); white-space:nowrap;}
   .capacity-row.near .cap-remaining{color:var(--ready);}
   .capacity-row.full .cap-remaining{color:var(--brand-green); font-weight:600;}
+  .capacity-row .cap-hechas{color:#1E6B3A; font-weight:700;}
   .capacity-hint{font-size:12px; margin-top:4px; padding:6px 8px; border-radius:6px;}
   .capacity-hint.ok{color:var(--income); background:var(--income-bg);}
   .capacity-hint.near{color:var(--ready); background:var(--ready-bg);}
@@ -656,6 +657,7 @@
         <select id="baseFecha" title="Con qué fecha se agrupan los pedidos">
           <option value="promesa">según fecha de entrega</option>
           <option value="recibido">según fecha de recibido</option>
+          <option value="entrega">según fecha entregado (ingresos)</option>
         </select>
         <div class="pipe-nav" id="pipeNav">
           <button type="button" id="pipeIzq" aria-label="Anterior">◀</button>
@@ -746,8 +748,12 @@
         <span>Cliente</span><span>Recibo</span><span>Entrega real</span><span>Recibido</span><span></span>
       </div>
       <div id="historyList"></div>
-      <div class="hist-total">
-        <span class="hist-total-label">Total recibido en este período</span>
+      <div class="hist-total" style="background:#E4F4E8;">
+        <span class="hist-total-label" style="color:#1E6B3A;">Ingreso por pedidos entregados en este período</span>
+        <span class="hist-total-value" id="histTotalValor" style="color:#1E6B3A;">$0</span>
+      </div>
+      <div class="hist-total" style="margin-top:8px;">
+        <span class="hist-total-label">Total cobrado de esos pedidos</span>
         <span class="hist-total-value" id="histTotal">$0</span>
       </div>
       <div class="hist-total" style="background:var(--gold-light); margin-top:8px;">
@@ -979,6 +985,7 @@ function paymentBadge(p){
   if(p.estadoPago === 'abona') return `<span class="badge pay-partial">Abona ${fmt(p.montoAbonado)} &middot; resta ${fmt(restante(p))}</span>`;
   return `<span class="badge pay-pending">Pago pendiente</span>`;
 }
+// Carga del día = TODOS los pedidos prometidos para esa fecha (pendientes y ya entregados)
 function cargaPorFecha(fecha, excludeId){
   return pedidos
     .filter(p => p.fechaPromesa === fecha && p.id !== excludeId)
@@ -997,7 +1004,8 @@ function renderCapacityPanel(previewDate, previewCantidad){
   previewCantidad = previewCantidad || 0;
   const list = document.getElementById('capacityList');
   const today = todayStr();
-  const dateSet = new Set(pedidos.filter(p => !p.entregado && p.fechaPromesa && p.fechaPromesa >= today).map(p => p.fechaPromesa));
+  // Se incluyen también los pedidos ya entregados: la carga del día no baja al marcar "Entregado"
+  const dateSet = new Set(pedidos.filter(p => p.fechaPromesa && p.fechaPromesa >= today).map(p => p.fechaPromesa));
   if(previewDate && previewDate >= today) dateSet.add(previewDate);
   const dates = [...dateSet].sort();
   if(dates.length === 0){
@@ -1016,6 +1024,8 @@ function renderCapacityPanel(previewDate, previewCantidad){
     else if(total >= metaDiaria * 0.8) cls = 'near';
     const faltan = metaDiaria - total;
     const faltanTexto = faltan <= 0 ? '¡Meta llena!' : `Faltan ${faltan}`;
+    const hechas = pedidos.filter(p => p.entregado && p.fechaPromesa === ds).reduce((s,p) => s + (Number(p.cantidad)||0), 0);
+    const hechasTexto = hechas > 0 ? ` <span class="cap-hechas">&middot; ✓ ${hechas} entregadas</span>` : '';
     const previewTag = extra > 0 ? ` <span class="cap-preview-tag">+${extra} nuevo</span>` : '';
     return `<div class="capacity-row ${cls}">
       <span class="cap-date">${ds}${previewTag}</span>
@@ -1024,7 +1034,7 @@ function renderCapacityPanel(previewDate, previewCantidad){
         ${extra > 0 ? `<span class="capacity-bar-preview" style="width:${extraPct}%; left:${basePct}%;"></span>` : ''}
       </span>
       <span class="cap-count">${total}/${metaDiaria}</span>
-      <span class="cap-remaining">${faltanTexto}</span>
+      <span class="cap-remaining">${faltanTexto}${hechasTexto}</span>
     </div>`;
   }).join('');
 
@@ -1176,7 +1186,7 @@ try{
   vistaBase = localStorage.getItem('roraima-ui-base') || 'promesa';
 }catch(e){}
 if(!['lista','dia','semana','mes','anio'].includes(vistaModo)) vistaModo = 'dia';
-if(!['promesa','recibido'].includes(vistaBase)) vistaBase = 'promesa';
+if(!['promesa','recibido','entrega'].includes(vistaBase)) vistaBase = 'promesa';
 
 function parseDia(s){ const a = s.split('-').map(Number); return new Date(a[0], a[1]-1, a[2]); }
 function ymdDe(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
@@ -1217,7 +1227,14 @@ function renderActive(irAlActual){
   if(primeraVistaActiva){ irAlActual = true; primeraVistaActiva = false; }
 
   const list = document.getElementById('ordersList');
-  const activos = sortPedidos(pedidos.filter(p => !p.entregado && coincide(p)));
+  // En la vista "según fecha entregado" se muestran los pedidos ya entregados, agrupados por el día en que se entregaron
+  const modoIngresos = vistaBase === 'entrega' && vistaModo !== 'lista';
+  const activos = sortPedidos(pedidos.filter(p => (modoIngresos ? p.entregado : !p.entregado) && coincide(p)));
+  if(activos.length === 0 && modoIngresos){
+    sincronizarBarraVista();
+    list.innerHTML = '<div class="empty-msg">Todavía no hay pedidos marcados como entregados.</div>';
+    return;
+  }
   if(activos.length === 0){
     list.innerHTML = busqueda.trim() ? '<div class="empty-msg">Ningún pedido activo coincide con la búsqueda.</div>' : '<div class="empty-msg">No hay pedidos activos. Registra uno arriba.</div>';
     return;
@@ -1254,7 +1271,7 @@ function renderActive(irAlActual){
       <div class="order-dates">
         Recibido: <input type="date" class="inline-date inp-fecha-creacion" value="${p.fechaCreacion || ''}" />
         &middot; Promesa: ${p.fechaPromesa || '-'} ${late ? `<span class="late-tag">&middot; retrasado ${daysLate(p)}d</span>` : ''}<br/>
-        Entrega real: ${p.fechaEntregaReal || 'pendiente'} &middot; Valor: ${fmt(p.monto)} &middot; ${p.cantidad || 0} prenda(s)
+        Entrega real: ${p.entregado ? `<input type="date" class="inline-date inp-fecha-entrega" value="${p.fechaEntregaReal || ''}" title="Día en que se entregó (cuenta el ingreso ese día)" />` : 'pendiente'} &middot; Valor: ${fmt(p.monto)} &middot; ${p.cantidad || 0} prenda(s)
       </div>
       ${(p.items && p.items.length) ? `<div class="order-work"><span class="work-label">Detalle</span>${p.items.map(it => `${it.cant} &times; ${escapeHtml(it.desc || 'Bordado')} <span style="color:var(--ink-soft);">(${fmt(it.val)} c/u)</span>`).join('<br/>')}</div>` : ''}
       ${p.descripcion ? `<div class="order-work"><span class="work-label">Trabajo</span>${escapeHtml(p.descripcion)}</div>` : ''}
@@ -1307,7 +1324,7 @@ function renderActive(irAlActual){
   const hoy = todayStr();
   const grupos = new Map();
   activos.forEach(p => {
-    const fecha = vistaBase === 'promesa' ? p.fechaPromesa : p.fechaCreacion;
+    const fecha = vistaBase === 'promesa' ? p.fechaPromesa : vistaBase === 'entrega' ? p.fechaEntregaReal : p.fechaCreacion;
     const g = infoGrupo(vistaModo, fecha);
     if(!grupos.has(g.key)) grupos.set(g.key, Object.assign({pedidos:[]}, g));
     grupos.get(g.key).pedidos.push(p);
@@ -1323,11 +1340,14 @@ function renderActive(irAlActual){
     const vencido = vistaBase === 'promesa' && g.fin && g.fin < hoy;
     const prendas = g.pedidos.reduce((s,p) => s + (Number(p.cantidad)||0), 0);
     const valor = g.pedidos.reduce((s,p) => s + (Number(p.monto)||0), 0);
+    const cobrado = g.pedidos.reduce((s,p) => s + (Number(p.montoAbonado)||0), 0);
     const chips = (actual ? '<span class="col-chip">Actual</span>' : '') + (vencido ? '<span class="col-chip venc">Vencido</span>' : '');
     return `<section class="col${actual ? ' actual' : ''}" ${actual ? 'data-actual="1"' : ''} style="--c:${color.c}; --cbg:${color.bg};">
       <div class="col-head">
         <div class="col-tit">${escapeHtml(g.label)} ${chips}</div>
-        <div class="col-sub">${g.pedidos.length} pedido(s) &middot; ${prendas} prenda(s) &middot; ${fmt(valor)}</div>
+        <div class="col-sub">${modoIngresos
+          ? `${g.pedidos.length} entregado(s) &middot; ${prendas} prenda(s)<br/><b>Ingreso: ${fmt(valor)}</b> &middot; cobrado ${fmt(cobrado)}${valor - cobrado > 0 ? ` &middot; <span style="color:var(--late)">por cobrar ${fmt(valor - cobrado)}</span>` : ''}`
+          : `${g.pedidos.length} pedido(s) &middot; ${prendas} prenda(s) &middot; ${fmt(valor)}`}</div>
       </div>
       ${sortPedidos(g.pedidos).map(cardHtml).join('')}
     </section>`;
@@ -1395,7 +1415,7 @@ function renderHistory(){
       <div class="hist-row" data-id="${p.id}">
         <span>${escapeHtml(p.cliente)}<br/><span style="color:var(--ink-soft); font-size:11px;">${p.cantidad || 0} prenda(s)${p.facturaElec ? (p.facturaEmitida ? ' &middot; factura electrónica emitida' : ' &middot; <b style="color:var(--late)">falta factura electrónica</b>') : ''}</span></span>
         <span>${escapeHtml(p.recibo || '-')}</span>
-        <span>${p.fechaEntregaReal || '-'}</span>
+        <span><input type="date" class="inline-date inp-fecha-entrega-h" value="${p.fechaEntregaReal || ''}" title="Corrige aquí si se entregó otro día" /></span>
         <span class="hist-amount">${fmt(p.montoAbonado)}${restante(p) > 0 ? `<br/><span style="color:var(--late); font-weight:400; font-size:11px;">resta ${fmt(restante(p))}</span>` : ''}</span>
         <span class="hist-btns">
           ${p.facturaElec && !p.facturaEmitida ? '<button class="hist-undo fac-h" title="Marcar la factura electrónica como emitida">Factura emitida</button>' : ''}
@@ -1408,9 +1428,18 @@ function renderHistory(){
   const total = entregados.reduce((s,p) => s + (Number(p.montoAbonado)||0), 0);
   const totalPrendas = entregados.reduce((s,p) => s + (Number(p.cantidad)||0), 0);
   document.getElementById('histTotal').textContent = fmt(total);
+  document.getElementById('histTotalValor').textContent = fmt(entregados.reduce((s,p) => s + (Number(p.monto)||0), 0));
   document.getElementById('histTotalPrendas').textContent = totalPrendas;
 }
 
+// Cambia el día de entrega de un pedido ya entregado (si se marcó tarde, se corrige aquí y el ingreso pasa a ese día)
+function cambiarFechaEntrega(p, nueva){
+  if(!nueva || nueva === p.fechaEntregaReal) return false;
+  const antes = p.fechaEntregaReal;
+  p.fechaEntregaReal = nueva;
+  logChange(p, `Fecha de entrega: "${antes||'-'}" → "${nueva}"`);
+  return true;
+}
 function render(){
   renderBusquedaInfo();
   renderAlerts();
@@ -1646,6 +1675,9 @@ document.getElementById('ordersList').addEventListener('change', (e) => {
     if(antes !== p.fechaCreacion) logChange(p, `Fecha de recepción: "${antes||'-'}" → "${p.fechaCreacion||'-'}"`);
     savePedidos();
   }
+  if(e.target.classList.contains('inp-fecha-entrega')){
+    if(cambiarFechaEntrega(p, e.target.value)){ render(); savePedidos(); }
+  }
   if(e.target.classList.contains('chk-factura')){
     p.facturaEmitida = e.target.checked;
     logChange(p, p.facturaEmitida ? 'Factura electrónica marcada como emitida.' : 'Factura electrónica marcada como pendiente.');
@@ -1684,6 +1716,12 @@ function moverPipeline(dir){
 document.getElementById('pipeIzq').addEventListener('click', () => moverPipeline(-1));
 document.getElementById('pipeDer').addEventListener('click', () => moverPipeline(1));
 
+document.getElementById('historyList').addEventListener('change', (e) => {
+  if(!e.target.classList.contains('inp-fecha-entrega-h')) return;
+  const row = e.target.closest('.hist-row'); if(!row) return;
+  const p = pedidos.find(x => x.id === row.dataset.id); if(!p) return;
+  if(cambiarFechaEntrega(p, e.target.value)){ render(); savePedidos(); }
+});
 document.getElementById('historyList').addEventListener('click', (e) => {
   const row = e.target.closest('.hist-row');
   if(!row || !row.dataset.id) return;
@@ -2077,13 +2115,18 @@ document.getElementById('fRecibo').addEventListener('input', () => {
 });
 
 // ---------- Detalle del pedido (líneas) ----------
+// ¿Ese valor es uno de los precios de la lista para ese servicio? Entonces no es un precio "a mano" y se puede recalcular
+function esPrecioCatalogo(desc, v){
+  const c = catDe(desc);
+  return !!(c && (c.t || []).some(t => Number(t[1]) === Number(v)));
+}
 function itemRowHtml(it){
   it = it || {};
   const c = Number(it.cant) || 0, v = Number(it.val) || 0;
   return `<div class="it-row">
     <input class="it-desc" list="catList" placeholder="Ej. Bordado, Diseño nuevo…" value="${escapeHtml(it.desc || '')}" />
     <input class="it-cant" type="number" min="1" step="1" placeholder="Cant." value="${c || ''}" />
-    <input class="it-val" type="number" min="0" step="1" placeholder="Valor unit." value="${v || ''}" ${v ? 'data-manual="1"' : ''} />
+    <input class="it-val" type="number" min="0" step="1" placeholder="Valor unit." value="${v || ''}" ${v && !esPrecioCatalogo(it.desc, v) ? 'data-manual="1"' : ''} />
     <span class="it-sub">${fmt(c * v)}</span>
     <button type="button" class="it-del" title="Quitar esta línea">&times;</button>
   </div>`;
@@ -2127,6 +2170,8 @@ function lineaCuenta(desc){
   if(c) return catCuenta(c);
   return /bordado|manga/i.test(desc || '');
 }
+// Las camisetas (polo / cuello redondo) se cobran según SU PROPIA cantidad en esa línea, no según el total de bordados
+function esCamiseta(desc){ const c = catDe(desc); return /^(polo|cuello redondo)\b/i.test(((c && c.n) || desc || '').trim()); }
 // Reajusta el precio por cantidad de todas las líneas (que no se hayan cambiado a mano) usando el TOTAL de bordados del pedido
 function repreciarItems(box){
   const filas = [...box.querySelectorAll('.it-row')];
@@ -2136,7 +2181,7 @@ function repreciarItems(box){
     const val = r.querySelector('.it-val'); if(val.dataset.manual === '1') return;
     const desc = r.querySelector('.it-desc').value, c = parseFloat(r.querySelector('.it-cant').value) || 0;
     if(!c) return;
-    const q = lineaCuenta(desc) ? Math.max(totalB, c) : c;
+    const q = esCamiseta(desc) ? c : (lineaCuenta(desc) ? Math.max(totalB, c) : c);
     const pr = precioPara(desc, q);
     if(pr != null) val.value = pr;
   });
@@ -2147,7 +2192,7 @@ function recalcItems(box){
   const nota = box.querySelector('.it-mayor');
   if(nota){
     const lineas = [...box.querySelectorAll('.it-row')].filter(r => lineaCuenta(r.querySelector('.it-desc').value) && (parseFloat(r.querySelector('.it-cant').value) || 0) > 0).length;
-    nota.innerHTML = totalB > 0 && lineas > 1 ? `Bordados en este pedido: <b>${totalB}</b>. El precio por cantidad se calcula con este total.` : '';
+    nota.innerHTML = totalB > 0 && lineas > 1 ? `Bordados en este pedido: <b>${totalB}</b>. El precio por cantidad de los bordados y mangas se calcula con este total; las camisetas se cobran según su propia cantidad.` : '';
   }
   let cant = 0, total = 0, n = 0;
   box.querySelectorAll('.it-row').forEach(r => {
@@ -2364,9 +2409,15 @@ function itemAuto(e){
   const row = e.target.closest('.it-row');
   if(!row) return;
   const val = row.querySelector('.it-val'), cant = row.querySelector('.it-cant'), desc = row.querySelector('.it-desc');
-  if(e.target.classList.contains('it-val')){ val.dataset.manual = e.target.value ? '1' : ''; return; }
+  if(e.target.classList.contains('it-val')){
+    // Escribir un precio lo deja fijo; borrarlo vuelve al precio de la lista
+    if(e.target.value){ val.dataset.manual = '1'; return; }
+    val.dataset.manual = '';
+  }
+  // Al cambiar el servicio, vuelve a tomar el precio de la lista
+  if(e.target.classList.contains('it-desc')) val.dataset.manual = '';
   if(val.dataset.manual === '1') return;
-  if(!e.target.classList.contains('it-desc') && !e.target.classList.contains('it-cant')) return;
+  if(!e.target.classList.contains('it-desc') && !e.target.classList.contains('it-cant') && !e.target.classList.contains('it-val')) return;
   const p = precioPara(desc.value, parseFloat(cant.value) || 1);
   if(p != null){
     val.value = p;
